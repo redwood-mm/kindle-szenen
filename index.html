@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Szenen</title>
+<style>
+  /* E-Ink: nur Schwarz/Weiß, keine Animation, große Flächen */
+  html, body { margin: 0; padding: 0; background: #fff; color: #000; height: 100%; }
+  body { font-family: sans-serif; }
+  .raster { display: table; width: 100%; height: 90%; border-collapse: separate; border-spacing: 14px; }
+  .zeile { display: table-row; }
+  .taste {
+    display: table-cell; width: 50%; vertical-align: middle; text-align: center;
+    border: 4px solid #000; font-size: 34px; font-weight: bold; text-decoration: none; color: #000;
+  }
+  .taste.aktiv { background: #000; color: #fff; }
+  #fuss { height: 10%; text-align: center; font-size: 22px; }
+  #fuss a { color: #000; font-size: 18px; margin-left: 16px; }
+  #einrichtung { display: none; padding: 24px; font-size: 22px; }
+  #einrichtung input { display: block; width: 100%; font-size: 24px; padding: 8px; margin: 6px 0 18px; border: 3px solid #000; box-sizing: border-box; }
+  #einrichtung button { font-size: 26px; padding: 12px 24px; border: 4px solid #000; background: #fff; }
+</style>
+</head>
+<body>
+
+<div id="bedienung">
+  <div class="raster">
+    <div class="zeile">
+      <a class="taste" href="#" data-szene="Szene_Kueche">Küche</a>
+      <a class="taste" href="#" data-szene="Szene_Esstisch">Esstisch</a>
+    </div>
+    <div class="zeile">
+      <a class="taste" href="#" data-szene="Szene_Sofa">Sofa</a>
+      <a class="taste" href="#" data-szene="Szene_Entspannen">Entspannen</a>
+    </div>
+  </div>
+  <div id="fuss"><span id="status">&nbsp;</span><a href="#" id="zur-einrichtung">Einstellungen</a></div>
+</div>
+
+<div id="einrichtung">
+  <p><b>Einrichtung</b> – wird nur auf diesem Gerät gespeichert.</p>
+  <label>Seriennummer Miniserver (aus connect.loxonecloud.com/…)</label>
+  <input id="snr" autocapitalize="characters" autocorrect="off">
+  <label>Benutzer</label>
+  <input id="benutzer" autocapitalize="off" autocorrect="off">
+  <label>Passwort</label>
+  <input id="passwort" type="password">
+  <button id="speichern">Speichern</button>
+</div>
+
+<script>
+// Bewusst ES5 und XMLHttpRequest: der Kindle-Browser ist ein alter WebKit.
+// Weg: Loxone Cloud DNS liefert die aktuelle Remote-Connect-Adresse (https), dann Befehl mit Basic Auth.
+// Seriennummer und Zugangsdaten liegen nur im localStorage des Kindle, nie im Repo.
+
+var CLOUD_DNS = 'https://dns.loxonecloud.com/?getip&json=true&snr=';
+var ADRESSE_GUELTIG_MS = 10 * 60 * 1000;
+
+var $ = function (id) { return document.getElementById(id); };
+var tasten = document.getElementsByClassName('taste');
+var adresse = null, adresseZeit = 0, belegt = false;
+
+function lies(k) { try { return localStorage.getItem('kl_' + k) || ''; } catch (e) { return ''; } }
+function schreib(k, v) { try { localStorage.setItem('kl_' + k, v); } catch (e) {} }
+
+function zeige(einrichten) {
+  $('bedienung').style.display = einrichten ? 'none' : 'block';
+  $('einrichtung').style.display = einrichten ? 'block' : 'none';
+  if (einrichten) { $('snr').value = lies('snr'); $('benutzer').value = lies('benutzer'); $('passwort').value = lies('passwort'); }
+}
+
+function meldung(text) { $('status').innerHTML = text; }
+
+function markiere(aktiv) {
+  for (var i = 0; i < tasten.length; i++) {
+    tasten[i].className = (tasten[i] === aktiv) ? 'taste aktiv' : 'taste';
+  }
+}
+
+function hole(url, kopf, fertig) {
+  var x = new XMLHttpRequest();
+  x.open('GET', url, true);
+  if (kopf) { x.setRequestHeader('Authorization', kopf); }
+  x.timeout = 15000;
+  x.onreadystatechange = function () {
+    if (x.readyState === 4) { fertig(x.status, x.responseText); }
+  };
+  x.ontimeout = function () { fertig(0, ''); };
+  x.send();
+}
+
+// Aktuelle Adresse des Miniservers über die Loxone Cloud ermitteln (ändert sich gelegentlich).
+function ermittleAdresse(fertig) {
+  var snr = lies('snr').replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+  if (adresse && (new Date().getTime() - adresseZeit) < ADRESSE_GUELTIG_MS) { fertig(adresse); return; }
+  hole(CLOUD_DNS + snr, null, function (status, text) {
+    var d = null;
+    try { d = JSON.parse(text); } catch (e) {}
+    if (status !== 200 || !d || !d.IPHTTPS) { fertig(null); return; }
+    var teile = d.IPHTTPS.split(':');
+    adresse = 'https://' + teile[0].replace(/\./g, '-') + '.' + snr + '.dyndns.loxonecloud.com:' + teile[1];
+    adresseZeit = new Date().getTime();
+    fertig(adresse);
+  });
+}
+
+function sende(taste) {
+  if (belegt) { return; }
+  var eingang = taste.getAttribute('data-szene');
+  belegt = true;
+  markiere(taste);
+  meldung('…');
+  ermittleAdresse(function (basis) {
+    if (!basis) { belegt = false; markiere(null); meldung('Miniserver nicht gefunden'); return; }
+    var kopf = 'Basic ' + btoa(unescape(encodeURIComponent(lies('benutzer') + ':' + lies('passwort'))));
+    hole(basis + '/jdev/sps/io/' + eingang + '/pulse', kopf, function (status, text) {
+      belegt = false;
+      if (status === 200 && /"Code"\s*:\s*"200"/.test(text)) {
+        meldung(taste.innerHTML + ' an');
+      } else if (status === 401) {
+        markiere(null); meldung('Anmeldung abgelehnt');
+      } else {
+        adresse = null; // beim nächsten Mal neu ermitteln
+        markiere(null); meldung('Fehler ' + status);
+      }
+    });
+  });
+}
+
+for (var i = 0; i < tasten.length; i++) {
+  tasten[i].onclick = function (e) {
+    if (e && e.preventDefault) { e.preventDefault(); }
+    sende(this);
+    return false;
+  };
+}
+
+$('zur-einrichtung').onclick = function (e) { if (e && e.preventDefault) { e.preventDefault(); } zeige(true); return false; };
+$('speichern').onclick = function () {
+  schreib('snr', $('snr').value.replace(/\s/g, ''));
+  schreib('benutzer', $('benutzer').value);
+  schreib('passwort', $('passwort').value);
+  adresse = null;
+  zeige(false);
+  meldung('Gespeichert');
+};
+
+zeige(!lies('snr') || !lies('benutzer'));
+</script>
+</body>
+</html>
